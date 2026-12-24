@@ -1,0 +1,506 @@
+package com.example.amongusoverlay
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import org.json.JSONArray
+import org.json.JSONObject
+
+class OverlayService : Service() {
+
+    companion object {
+        private const val TARGET_PACKAGE = "com.innersloth.spacemafia"
+        private const val CHANNEL_ID = "among_us_overlay_channel"
+        private const val PREFS_NAME = "au_overlay_prefs"
+        private const val POLL_INTERVAL_MS = 1500L
+    }
+
+    data class Player(
+        val id: Int,
+        var name: String,
+        val colorHex: String,
+        var status: Int = 0 // 0=Neutral, 1=Descartado, 2=Sospechoso, 3=Eliminado
+    )
+
+    private val statusLabels = listOf("Neutral", "Descartado", "Sospechoso", "Eliminado")
+    private val statusColors = listOf("#64748B", "#22C55E", "#EF4444", "#334155")
+
+    private lateinit var windowManager: WindowManager
+    private val handler = Handler(Looper.getMainLooper())
+    private var bubbleView: View? = null
+    private var panelView: View? = null
+    private var isShowing = false
+    private var isExpanded = false
+    private var editingId: Int? = null
+    private var players = mutableListOf<Player>()
+    private var nextId = 11
+    private var resetArmed = false
+
+    private val pollRunnable = object : Runnable {
+        override fun run() {
+            val topPkg = getForegroundPackage()
+            val shouldShow = (topPkg == TARGET_PACKAGE)
+            if (shouldShow && !isShowing) {
+                showOverlay()
+            } else if (!shouldShow && isShowing) {
+                hideOverlay()
+            }
+            handler.postDelayed(this, POLL_INTERVAL_MS)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        loadPlayers()
+        startForeground(1, buildNotification())
+        handler.post(pollRunnable)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacks(pollRunnable)
+        hideOverlay()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun buildNotification(): Notification {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Notas Among Us",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val nm = getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(channel)
+        }
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Notas Among Us activo")
+            .setContentText("Esperando a que abras Among Us...")
+            .setSmallIcon(android.R.drawable.ic_menu_edit)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun getForegroundPackage(): String? {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
+        val end = System.currentTimeMillis()
+        val start = end - 10_000L
+        val events = usm.queryEvents(start, end)
+        val event = UsageEvents.Event()
+        var lastPkg: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
+                lastPkg = event.packageName
+            }
+        }
+        return lastPkg
+    }
+
+    private fun overlayType(): Int {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+    }
+
+    private fun showOverlay() {
+        isShowing = true
+        if (isExpanded) showPanel() else showBubble()
+    }
+
+    private fun hideOverlay() {
+        isShowing = false
+        removeBubble()
+        removePanel()
+    }
+
+    private fun removeBubble() {
+        bubbleView?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) {}
+        }
+        bubbleView = null
+    }
+
+    private fun removePanel() {
+        panelView?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) {}
+        }
+        panelView = null
+    }
+
+    private fun showBubble() {
+        removePanel()
+        if (bubbleView != null) return
+
+        val params = WindowManager.LayoutParams(
+            dp(54),
+            dp(54),
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.END
+            x = dp(12)
+            y = dp(90)
+        }
+
+        val bubble = TextView(this).apply {
+            text = "📝"
+            textSize = 22f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#0EA5E9"))
+                setStroke(dp(2), Color.parseColor("#7DD3FC"))
+            }
+        }
+
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        bubble.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = params.x
+                    startY = params.y
+                    touchX = e.rawX
+                    touchY = e.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (touchX - e.rawX).toInt()
+                    val dy = (e.rawY - touchY).toInt()
+                    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) moved = true
+                    params.x = startX + dx
+                    params.y = startY + dy
+                    try { windowManager.updateViewLayout(bubble, params) } catch (_: Exception) {}
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) {
+                        isExpanded = true
+                        showPanel()
+                    }
+                    true
+                }
+                else -> false
+            }
+        }
+
+        bubbleView = bubble
+        windowManager.addView(bubble, params)
+    }
+
+    private fun showPanel() {
+        removeBubble()
+        removePanel()
+
+        val params = WindowManager.LayoutParams(
+            dp(320),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = dp(40)
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EE111827"))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.parseColor("#334155"))
+            }
+        }
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        val title = TextView(this).apply {
+            text = "📝 Notas Among Us"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.WHITE)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val minBtn = Button(this).apply {
+            text = "Minimizar —"
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor("#7DD3FC"))
+            setBackgroundColor(Color.parseColor("#1E3A5F"))
+            setOnClickListener {
+                isExpanded = false
+                showBubble()
+            }
+        }
+        header.addView(title)
+        header.addView(minBtn)
+        card.addView(header)
+
+        // Add player row
+        val addRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        val addInput = EditText(this).apply {
+            hint = "Nuevo jugador..."
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val addBtn = Button(this).apply {
+            text = "+"
+            setTextColor(Color.parseColor("#082F49"))
+            setBackgroundColor(Color.parseColor("#38BDF8"))
+            setOnClickListener {
+                val name = addInput.text.toString().trim()
+                if (name.isNotEmpty()) {
+                    val palette = listOf("#38BDF8", "#A3E635", "#F472B6", "#FB923C", "#C084FC")
+                    players.add(Player(nextId++, name, palette[nextId % palette.size], 0))
+                    savePlayers()
+                    showPanel()
+                }
+            }
+        }
+        addRow.addView(addInput)
+        addRow.addView(addBtn)
+        card.addView(addRow)
+
+        // Player list
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(230)
+            )
+        }
+        val list = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        players.forEach { p ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) }
+                background = GradientDrawable().apply {
+                    setColor(
+                        when (p.status) {
+                            1 -> Color.parseColor("#14532D")
+                            2 -> Color.parseColor("#7F1D1D")
+                            else -> Color.parseColor("#1E293B")
+                        }
+                    )
+                    cornerRadius = dp(9).toFloat()
+                }
+            }
+
+            val dot = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(14), dp(14)).apply { marginEnd = dp(8) }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor(p.colorHex))
+                }
+            }
+            row.addView(dot)
+
+            if (editingId == p.id) {
+                val editInput = EditText(this).apply {
+                    setText(p.name)
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#0F172A"))
+                    textSize = 13f
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val okBtn = Button(this).apply {
+                    text = "✓"
+                    setTextColor(Color.parseColor("#052E16"))
+                    setBackgroundColor(Color.parseColor("#22C55E"))
+                    setOnClickListener {
+                        val v = editInput.text.toString().trim()
+                        if (v.isNotEmpty()) p.name = v
+                        editingId = null
+                        savePlayers()
+                        showPanel()
+                    }
+                }
+                row.addView(editInput)
+                row.addView(okBtn)
+            } else {
+                val nameTv = TextView(this).apply {
+                    text = p.name
+                    textSize = 13f
+                    setTypeface(null, Typeface.BOLD)
+                    setTextColor(Color.WHITE)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        editingId = p.id
+                        showPanel()
+                    }
+                }
+                val statusBtn = Button(this).apply {
+                    text = statusLabels[p.status]
+                    isAllCaps = false
+                    textSize = 11f
+                    setTextColor(if (p.status == 1) Color.parseColor("#052E16") else Color.WHITE)
+                    setBackgroundColor(Color.parseColor(statusColors[p.status]))
+                    setOnClickListener {
+                        p.status = (p.status + 1) % statusLabels.size
+                        savePlayers()
+                        showPanel()
+                    }
+                }
+                row.addView(nameTv)
+                row.addView(statusBtn)
+            }
+            list.addView(row)
+        }
+        scroll.addView(list)
+        card.addView(scroll)
+
+        // Quick notes
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val notes = EditText(this).apply {
+            hint = "Notas rápidas..."
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            textSize = 12f
+            minLines = 2
+            setText(prefs.getString("notes", ""))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    prefs.edit().putString("notes", s?.toString() ?: "").apply()
+                }
+            })
+        }
+        card.addView(notes)
+
+        // Reset button
+        val resetBtn = Button(this).apply {
+            text = if (resetArmed) "¿Confirmar reinicio?" else "Reiniciar estados"
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setBackgroundColor(Color.parseColor("#450A0A"))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                if (!resetArmed) {
+                    resetArmed = true
+                    text = "¿Confirmar reinicio?"
+                    handler.postDelayed({ resetArmed = false; text = "Reiniciar estados" }, 2500)
+                } else {
+                    players.forEach { it.status = 0 }
+                    resetArmed = false
+                    savePlayers()
+                    showPanel()
+                }
+            }
+        }
+        card.addView(resetBtn)
+
+        panelView = card
+        windowManager.addView(card, params)
+    }
+
+    private fun loadPlayers() {
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val raw = prefs.getString("players", null)
+        if (raw != null) {
+            try {
+                val arr = JSONArray(raw)
+                players.clear()
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    players.add(Player(o.getInt("id"), o.getString("name"), o.getString("color"), o.getInt("status")))
+                }
+                nextId = (players.maxOfOrNull { it.id } ?: 0) + 1
+                return
+            } catch (_: Exception) {}
+        }
+        players = mutableListOf(
+            Player(1, "Rojo", "#EF4444", 0),
+            Player(2, "Azul", "#2563EB", 0),
+            Player(3, "Verde", "#16A34A", 0),
+            Player(4, "Amarillo", "#FACC15", 0),
+            Player(5, "Rosa", "#EC4899", 0),
+            Player(6, "Naranja", "#F97316", 0),
+            Player(7, "Negro", "#1F2937", 0),
+            Player(8, "Blanco", "#E2E8F0", 0),
+            Player(9, "Morado", "#7C3AED", 0),
+            Player(10, "Cian", "#06B6D4", 0)
+        )
+    }
+
+    private fun savePlayers() {
+        val arr = JSONArray()
+        players.forEach { p ->
+            arr.put(JSONObject().apply {
+                put("id", p.id)
+                put("name", p.name)
+                put("color", p.colorHex)
+                put("status", p.status)
+            })
+        }
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .putString("players", arr.toString())
+            .apply()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}
