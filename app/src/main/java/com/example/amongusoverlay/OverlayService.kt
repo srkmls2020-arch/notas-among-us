@@ -49,6 +49,8 @@ class OverlayService : Service() {
 
     private val statusLabels = listOf("Neutral", "Descartado", "Sospechoso", "Eliminado")
     private val statusColors = listOf("#64748B", "#22C55E", "#EF4444", "#334155")
+    private val tabKeys = listOf("principal", "cambiaforma", "sierpe", "espectro")
+    private val tabLabels = listOf("Principal", "Cambiaforma", "Sierpe", "Espectro")
 
     private lateinit var windowManager: WindowManager
     private val handler = Handler(Looper.getMainLooper())
@@ -57,13 +59,21 @@ class OverlayService : Service() {
     private var isShowing = false
     private var isExpanded = false
     private var editingId: Int? = null
-    private var players = mutableListOf<Player>()
+    private var currentTabIndex = 0
+    private val playersByTab = mutableMapOf<String, MutableList<Player>>()
     private var nextId = 19
     private var resetArmed = false
     private var lastForegroundPkg: String? = null
     private var panelX = 0
     private var panelY = 40
     private var panelPositionInitialized = false
+
+    private fun currentTabKey(): String = tabKeys[currentTabIndex]
+
+    private fun currentPlayers(): MutableList<Player> {
+        val key = currentTabKey()
+        return playersByTab.getOrPut(key) { defaultPlayers() }
+    }
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -313,6 +323,42 @@ class OverlayService : Service() {
         header.addView(minBtn)
         card.addView(header)
 
+        // Tabs row: Principal, Cambiaforma, Sierpe, Espectro
+        val tabsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        tabLabels.forEachIndexed { idx, label ->
+            val isActive = (idx == currentTabIndex)
+            val tabBtn = Button(this).apply {
+                text = label
+                isAllCaps = false
+                textSize = 10f
+                setPadding(dp(2), dp(4), dp(2), dp(4))
+                setTextColor(if (isActive) Color.parseColor("#E0F2FE") else Color.parseColor("#94A3B8"))
+                background = GradientDrawable().apply {
+                    setColor(if (isActive) Color.parseColor("#0C4A6E") else Color.parseColor("#1E293B"))
+                    cornerRadius = dp(7).toFloat()
+                    if (isActive) setStroke(dp(1), Color.parseColor("#38BDF8"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply {
+                    if (idx < tabLabels.lastIndex) marginEnd = dp(4)
+                }
+                setOnClickListener {
+                    if (currentTabIndex != idx) {
+                        currentTabIndex = idx
+                        editingId = null
+                        resetArmed = false
+                        showPanel()
+                    }
+                }
+            }
+            tabsRow.addView(tabBtn)
+        }
+        card.addView(tabsRow)
+
+        val players = currentPlayers()
+
         // Add player row
         val addRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -452,16 +498,17 @@ class OverlayService : Service() {
         scroll.addView(list)
         card.addView(scroll)
 
-        // Quick notes
+        // Quick notes (per tab)
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val notesKey = if (currentTabKey() == "principal") "notes" else "notes_${currentTabKey()}"
         val notes = EditText(this).apply {
-            hint = "Notas rápidas..."
+            hint = "Notas (${tabLabels[currentTabIndex]})..."
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.parseColor("#0F172A"))
             textSize = 12f
             minLines = 2
-            setText(prefs.getString("notes", ""))
+            setText(prefs.getString(notesKey, ""))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -470,7 +517,7 @@ class OverlayService : Service() {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
                 override fun afterTextChanged(s: Editable?) {
-                    prefs.edit().putString("notes", s?.toString() ?: "").apply()
+                    prefs.edit().putString(notesKey, s?.toString() ?: "").apply()
                 }
             })
         }
@@ -506,47 +553,57 @@ class OverlayService : Service() {
         windowManager.addView(card, params)
     }
 
+    private fun defaultPlayers(): MutableList<Player> = mutableListOf(
+        Player(1, "Rojo", "#C51111", 0),
+        Player(2, "Azul", "#132ED1", 0),
+        Player(3, "Verde", "#117F2D", 0),
+        Player(4, "Rosa", "#ED54BA", 0),
+        Player(5, "Naranja", "#EF7D0E", 0),
+        Player(6, "Amarillo", "#F5F557", 0),
+        Player(7, "Negro", "#3F474E", 0),
+        Player(8, "Blanco", "#D6E0F0", 0),
+        Player(9, "Morado", "#6B2FBB", 0),
+        Player(10, "Marrón", "#71491E", 0),
+        Player(11, "Cian", "#38FEDC", 0),
+        Player(12, "Lima", "#50EF39", 0),
+        Player(13, "Bronceado", "#918877", 0),
+        Player(14, "Rosáceo", "#ECC0D3", 0),
+        Player(15, "Banana", "#F0E7A8", 0),
+        Player(16, "Gris", "#758593", 0),
+        Player(17, "Guinda", "#5F1D2E", 0),
+        Player(18, "Coral", "#D76464", 0)
+    )
+
+    private fun playersPrefKey(tabKey: String): String {
+        return if (tabKey == "principal") "players_v3" else "players_${tabKey}_v1"
+    }
+
     private fun loadPlayers() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val raw = prefs.getString("players_v3", null)
-        if (raw != null) {
-            try {
-                val arr = JSONArray(raw)
-                players.clear()
-                for (i in 0 until arr.length()) {
-                    val o = arr.getJSONObject(i)
-                    players.add(Player(o.getInt("id"), o.getString("name"), o.getString("color"), o.getInt("status")))
-                }
-                nextId = (players.maxOfOrNull { it.id } ?: 0) + 1
-                return
-            } catch (_: Exception) {}
+        var maxId = 18
+        tabKeys.forEach { key ->
+            val raw = prefs.getString(playersPrefKey(key), null)
+            val list = mutableListOf<Player>()
+            if (raw != null) {
+                try {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val o = arr.getJSONObject(i)
+                        val p = Player(o.getInt("id"), o.getString("name"), o.getString("color"), o.getInt("status"))
+                        list.add(p)
+                        if (p.id > maxId) maxId = p.id
+                    }
+                } catch (_: Exception) {}
+            }
+            playersByTab[key] = if (list.isNotEmpty()) list else defaultPlayers()
         }
-        players = mutableListOf(
-            Player(1, "Rojo", "#C51111", 0),
-            Player(2, "Azul", "#132ED1", 0),
-            Player(3, "Verde", "#117F2D", 0),
-            Player(4, "Rosa", "#ED54BA", 0),
-            Player(5, "Naranja", "#EF7D0E", 0),
-            Player(6, "Amarillo", "#F5F557", 0),
-            Player(7, "Negro", "#3F474E", 0),
-            Player(8, "Blanco", "#D6E0F0", 0),
-            Player(9, "Morado", "#6B2FBB", 0),
-            Player(10, "Marrón", "#71491E", 0),
-            Player(11, "Cian", "#38FEDC", 0),
-            Player(12, "Lima", "#50EF39", 0),
-            Player(13, "Bronceado", "#918877", 0),
-            Player(14, "Rosáceo", "#ECC0D3", 0),
-            Player(15, "Banana", "#F0E7A8", 0),
-            Player(16, "Gris", "#758593", 0),
-            Player(17, "Guinda", "#5F1D2E", 0),
-            Player(18, "Coral", "#D76464", 0)
-        )
-        nextId = 19
+        nextId = maxId + 1
     }
 
     private fun savePlayers() {
+        val key = currentTabKey()
         val arr = JSONArray()
-        players.forEach { p ->
+        currentPlayers().forEach { p ->
             arr.put(JSONObject().apply {
                 put("id", p.id)
                 put("name", p.name)
@@ -556,7 +613,7 @@ class OverlayService : Service() {
         }
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .edit()
-            .putString("players_v3", arr.toString())
+            .putString(playersPrefKey(key), arr.toString())
             .apply()
     }
 
