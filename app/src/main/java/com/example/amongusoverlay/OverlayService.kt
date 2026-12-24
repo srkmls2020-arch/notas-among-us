@@ -266,9 +266,9 @@ class OverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(12), dp(12), dp(12))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EE111827"))
+                setColor(Color.parseColor("#66111827"))
                 cornerRadius = dp(16).toFloat()
-                setStroke(dp(1), Color.parseColor("#334155"))
+                setStroke(dp(1), Color.parseColor("#6694A3B8"))
             }
         }
 
@@ -337,7 +337,7 @@ class OverlayService : Service() {
                 setPadding(dp(2), dp(4), dp(2), dp(4))
                 setTextColor(if (isActive) Color.parseColor("#E0F2FE") else Color.parseColor("#94A3B8"))
                 background = GradientDrawable().apply {
-                    setColor(if (isActive) Color.parseColor("#0C4A6E") else Color.parseColor("#1E293B"))
+                    setColor(if (isActive) Color.parseColor("#990C4A6E") else Color.parseColor("#551E293B"))
                     cornerRadius = dp(7).toFloat()
                     if (isActive) setStroke(dp(1), Color.parseColor("#38BDF8"))
                 }
@@ -368,7 +368,7 @@ class OverlayService : Service() {
             hint = "Nuevo jugador..."
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#0F172A"))
+            setBackgroundColor(Color.parseColor("#660F172A"))
             textSize = 13f
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -413,9 +413,9 @@ class OverlayService : Service() {
                 background = GradientDrawable().apply {
                     setColor(
                         when (p.status) {
-                            1 -> Color.parseColor("#14532D")
-                            2 -> Color.parseColor("#7F1D1D")
-                            else -> Color.parseColor("#1E293B")
+                            1 -> Color.parseColor("#6614532D")
+                            2 -> Color.parseColor("#667F1D1D")
+                            else -> Color.parseColor("#551E293B")
                         }
                     )
                     cornerRadius = dp(9).toFloat()
@@ -481,9 +481,9 @@ class OverlayService : Service() {
                         row.background = GradientDrawable().apply {
                             setColor(
                                 when (p.status) {
-                                    1 -> Color.parseColor("#14532D")
-                                    2 -> Color.parseColor("#7F1D1D")
-                                    else -> Color.parseColor("#1E293B")
+                                    1 -> Color.parseColor("#6614532D")
+                                    2 -> Color.parseColor("#667F1D1D")
+                                    else -> Color.parseColor("#551E293B")
                                 }
                             )
                             cornerRadius = dp(9).toFloat()
@@ -505,7 +505,7 @@ class OverlayService : Service() {
             hint = "Notas (${tabLabels[currentTabIndex]})..."
             setHintTextColor(Color.parseColor("#94A3B8"))
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#0F172A"))
+            setBackgroundColor(Color.parseColor("#660F172A"))
             textSize = 12f
             minLines = 2
             setText(prefs.getString(notesKey, ""))
