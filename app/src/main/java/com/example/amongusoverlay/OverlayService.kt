@@ -58,9 +58,12 @@ class OverlayService : Service() {
     private var isExpanded = false
     private var editingId: Int? = null
     private var players = mutableListOf<Player>()
-    private var nextId = 11
+    private var nextId = 19
     private var resetArmed = false
     private var lastForegroundPkg: String? = null
+    private var panelX = 0
+    private var panelY = 40
+    private var panelPositionInitialized = false
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -232,6 +235,11 @@ class OverlayService : Service() {
         removeBubble()
         removePanel()
 
+        if (!panelPositionInitialized) {
+            panelY = dp(40)
+            panelPositionInitialized = true
+        }
+
         val params = WindowManager.LayoutParams(
             dp(320),
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -240,7 +248,8 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(40)
+            x = panelX
+            y = panelY
         }
 
         val card = LinearLayout(this).apply {
@@ -259,11 +268,35 @@ class OverlayService : Service() {
             setPadding(0, 0, 0, dp(8))
         }
         val title = TextView(this).apply {
-            text = "📝 Notas Among Us"
+            text = "⠿ 📝 Notas Among Us"
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        var dragStartX = 0
+        var dragStartY = 0
+        var dragTouchX = 0f
+        var dragTouchY = 0f
+        header.setOnTouchListener { _, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    dragStartX = params.x
+                    dragStartY = params.y
+                    dragTouchX = e.rawX
+                    dragTouchY = e.rawY
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    params.x = dragStartX + (e.rawX - dragTouchX).toInt()
+                    params.y = dragStartY + (e.rawY - dragTouchY).toInt()
+                    panelX = params.x
+                    panelY = params.y
+                    try { windowManager.updateViewLayout(card, params) } catch (_: Exception) {}
+                    true
+                }
+                else -> false
+            }
         }
         val minBtn = Button(this).apply {
             text = "Minimizar —"
@@ -395,7 +428,20 @@ class OverlayService : Service() {
                     setOnClickListener {
                         p.status = (p.status + 1) % statusLabels.size
                         savePlayers()
-                        showPanel()
+                        // Actualiza solo esta fila sin reiniciar el scroll
+                        text = statusLabels[p.status]
+                        setTextColor(if (p.status == 1) Color.parseColor("#052E16") else Color.WHITE)
+                        setBackgroundColor(Color.parseColor(statusColors[p.status]))
+                        row.background = GradientDrawable().apply {
+                            setColor(
+                                when (p.status) {
+                                    1 -> Color.parseColor("#14532D")
+                                    2 -> Color.parseColor("#7F1D1D")
+                                    else -> Color.parseColor("#1E293B")
+                                }
+                            )
+                            cornerRadius = dp(9).toFloat()
+                        }
                     }
                 }
                 row.addView(nameTv)
@@ -462,7 +508,7 @@ class OverlayService : Service() {
 
     private fun loadPlayers() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val raw = prefs.getString("players", null)
+        val raw = prefs.getString("players_v2", null)
         if (raw != null) {
             try {
                 val arr = JSONArray(raw)
@@ -476,17 +522,26 @@ class OverlayService : Service() {
             } catch (_: Exception) {}
         }
         players = mutableListOf(
-            Player(1, "Rojo", "#EF4444", 0),
-            Player(2, "Azul", "#2563EB", 0),
-            Player(3, "Verde", "#16A34A", 0),
-            Player(4, "Amarillo", "#FACC15", 0),
-            Player(5, "Rosa", "#EC4899", 0),
-            Player(6, "Naranja", "#F97316", 0),
-            Player(7, "Negro", "#1F2937", 0),
-            Player(8, "Blanco", "#E2E8F0", 0),
-            Player(9, "Morado", "#7C3AED", 0),
-            Player(10, "Cian", "#06B6D4", 0)
+            Player(1, "Rojo", "#C51111", 0),
+            Player(2, "Azul", "#132ED1", 0),
+            Player(3, "Verde", "#117F2D", 0),
+            Player(4, "Rosa", "#ED54BA", 0),
+            Player(5, "Naranja", "#EF7D0E", 0),
+            Player(6, "Amarillo", "#F5F557", 0),
+            Player(7, "Negro", "#3F474E", 0),
+            Player(8, "Blanco", "#D6E0F0", 0),
+            Player(9, "Morado", "#6B2FBB", 0),
+            Player(10, "Marrón", "#71491E", 0),
+            Player(11, "Cian", "#38FEDC", 0),
+            Player(12, "Lima", "#50EF39", 0),
+            Player(13, "Granate", "#5F1D2E", 0),
+            Player(14, "Rosa palo", "#ECC0D3", 0),
+            Player(15, "Banana", "#F0E7A8", 0),
+            Player(16, "Gris", "#758593", 0),
+            Player(17, "Canela", "#918877", 0),
+            Player(18, "Coral", "#D76464", 0)
         )
+        nextId = 19
     }
 
     private fun savePlayers() {
@@ -501,7 +556,7 @@ class OverlayService : Service() {
         }
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .edit()
-            .putString("players", arr.toString())
+            .putString("players_v2", arr.toString())
             .apply()
     }
 
