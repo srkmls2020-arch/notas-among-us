@@ -60,6 +60,7 @@ class OverlayService : Service() {
     private var players = mutableListOf<Player>()
     private var nextId = 11
     private var resetArmed = false
+    private var lastForegroundPkg: String? = null
 
     private val pollRunnable = object : Runnable {
         override fun run() {
@@ -114,14 +115,16 @@ class OverlayService : Service() {
         val start = end - 10_000L
         val events = usm.queryEvents(start, end)
         val event = UsageEvents.Event()
-        var lastPkg: String? = null
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             if (event.eventType == UsageEvents.Event.ACTIVITY_RESUMED) {
-                lastPkg = event.packageName
+                val pkg = event.packageName
+                if (pkg != "com.android.systemui" && pkg != packageName) {
+                    lastForegroundPkg = pkg
+                }
             }
         }
-        return lastPkg
+        return lastForegroundPkg
     }
 
     private fun overlayType(): Int {
