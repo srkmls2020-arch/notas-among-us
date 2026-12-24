@@ -508,7 +508,7 @@ class OverlayService : Service() {
 
     private fun loadPlayers() {
         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val raw = prefs.getString("players_v2", null)
+        val raw = prefs.getString("players_v3", null)
         if (raw != null) {
             try {
                 val arr = JSONArray(raw)
@@ -534,11 +534,11 @@ class OverlayService : Service() {
             Player(10, "Marrón", "#71491E", 0),
             Player(11, "Cian", "#38FEDC", 0),
             Player(12, "Lima", "#50EF39", 0),
-            Player(13, "Granate", "#5F1D2E", 0),
-            Player(14, "Rosa palo", "#ECC0D3", 0),
+            Player(13, "Bronceado", "#918877", 0),
+            Player(14, "Rosáceo", "#ECC0D3", 0),
             Player(15, "Banana", "#F0E7A8", 0),
             Player(16, "Gris", "#758593", 0),
-            Player(17, "Canela", "#918877", 0),
+            Player(17, "Guinda", "#5F1D2E", 0),
             Player(18, "Coral", "#D76464", 0)
         )
         nextId = 19
@@ -556,7 +556,7 @@ class OverlayService : Service() {
         }
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
             .edit()
-            .putString("players_v2", arr.toString())
+            .putString("players_v3", arr.toString())
             .apply()
     }
 
