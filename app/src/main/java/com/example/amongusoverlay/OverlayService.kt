@@ -1,5 +1,6 @@
 package com.example.amongusoverlay
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,10 +9,18 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.ImageReader
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -28,6 +37,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -38,6 +50,9 @@ class OverlayService : Service() {
         private const val CHANNEL_ID = "among_us_overlay_channel"
         private const val PREFS_NAME = "au_overlay_prefs"
         private const val POLL_INTERVAL_MS = 1500L
+        const val ACTION_SET_PROJECTION = "com.example.amongusoverlay.SET_PROJECTION"
+        const val EXTRA_RESULT_CODE = "extra_result_code"
+        const val EXTRA_RESULT_DATA = "extra_result_data"
     }
 
     data class Player(
@@ -67,6 +82,11 @@ class OverlayService : Service() {
     private var panelX = 0
     private var panelY = 40
     private var panelPositionInitialized = false
+    private var mediaProjection: MediaProjection? = null
+    private var imageReader: ImageReader? = null
+    private var virtualDisplay: VirtualDisplay? = null
+    private var lastScanMessage: String = ""
+    private val textRecognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
 
     private fun currentTabKey(): String = tabKeys[currentTabIndex]
 
@@ -96,10 +116,189 @@ class OverlayService : Service() {
         handler.post(pollRunnable)
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_SET_PROJECTION) {
+            val code = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            @Suppress("DEPRECATION")
+            val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+            } else {
+                intent.getParcelableExtra(EXTRA_RESULT_DATA)
+            }
+            if (code == Activity.RESULT_OK && data != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        1,
+                        buildNotification(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    )
+                }
+                setupProjection(code, data)
+            }
+        }
+        return START_STICKY
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(pollRunnable)
+        releaseProjection()
         hideOverlay()
+    }
+
+    private fun setupProjection(resultCode: Int, data: Intent) {
+        releaseProjection()
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = mpm.getMediaProjection(resultCode, data) ?: return
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels
+        val height = metrics.heightPixels
+        val dpi = metrics.densityDpi
+
+        val reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        val vd = projection.createVirtualDisplay(
+            "AmongUsOCR",
+            width,
+            height,
+            dpi,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+            reader.surface,
+            null,
+            handler
+        )
+        mediaProjection = projection
+        imageReader = reader
+        virtualDisplay = vd
+        lastScanMessage = "Escáner OCR listo"
+    }
+
+    private fun releaseProjection() {
+        try { virtualDisplay?.release() } catch (_: Exception) {}
+        try { imageReader?.close() } catch (_: Exception) {}
+        try { mediaProjection?.stop() } catch (_: Exception) {}
+        virtualDisplay = null
+        imageReader = null
+        mediaProjection = null
+    }
+
+    private fun scanDeadPlayersFromScreen() {
+        val reader = imageReader
+        if (mediaProjection == null || reader == null) {
+            lastScanMessage = "Activa '3. Escáner OCR' en la app principal"
+            showPanel()
+            return
+        }
+
+        // Hide panel briefly so it doesn't cover the meeting screen
+        removePanel()
+        handler.postDelayed({
+            val image = try { reader.acquireLatestImage() } catch (_: Exception) { null }
+            if (image == null) {
+                lastScanMessage = "No se pudo capturar. Intenta de nuevo."
+                if (isShowing) showPanel()
+                return@postDelayed
+            }
+
+            val bitmap = try {
+                val plane = image.planes[0]
+                val buffer = plane.buffer
+                val pixelStride = plane.pixelStride
+                val rowStride = plane.rowStride
+                val rowPadding = rowStride - pixelStride * image.width
+                val raw = Bitmap.createBitmap(
+                    image.width + rowPadding / pixelStride,
+                    image.height,
+                    Bitmap.Config.ARGB_8888
+                )
+                raw.copyPixelsFromBuffer(buffer)
+                Bitmap.createBitmap(raw, 0, 0, image.width, image.height)
+            } catch (_: Exception) {
+                null
+            } finally {
+                image.close()
+            }
+
+            if (bitmap == null) {
+                lastScanMessage = "Error procesando la captura."
+                if (isShowing) showPanel()
+                return@postDelayed
+            }
+
+            val inputImage = InputImage.fromBitmap(bitmap, 0)
+            textRecognizer.process(inputImage)
+                .addOnSuccessListener { visionText ->
+                    val players = currentPlayers()
+                    var markedCount = 0
+                    for (block in visionText.textBlocks) {
+                        for (line in block.lines) {
+                            val txt = line.text.trim().lowercase()
+                            if (txt.length < 2) continue
+                            val box = line.boundingBox ?: continue
+                            val matched = players.firstOrNull { p ->
+                                val pn = p.name.trim().lowercase()
+                                pn.length >= 2 && (txt.contains(pn) || pn.contains(txt))
+                            }
+                            if (matched != null && matched.status != 3) {
+                                if (isRegionDeadOrDimmed(bitmap, box)) {
+                                    matched.status = 3 // Solo cambia a Eliminado
+                                    markedCount++
+                                }
+                            }
+                        }
+                    }
+                    if (markedCount > 0) savePlayers()
+                    lastScanMessage = if (markedCount > 0) {
+                        "Escaneo listo: $markedCount marcado(s) Eliminado"
+                    } else {
+                        "Escaneo listo: sin nuevos muertos"
+                    }
+                    bitmap.recycle()
+                    if (isShowing) showPanel()
+                }
+                .addOnFailureListener {
+                    lastScanMessage = "Error en OCR."
+                    bitmap.recycle()
+                    if (isShowing) showPanel()
+                }
+        }, 250L)
+    }
+
+    private fun isRegionDeadOrDimmed(bitmap: Bitmap, box: Rect): Boolean {
+        val left = (box.left - box.height()).coerceIn(0, bitmap.width - 1)
+        val right = (box.right + box.height()).coerceIn(left + 1, bitmap.width)
+        val top = (box.top - 4).coerceIn(0, bitmap.height - 1)
+        val bottom = (box.bottom + 4).coerceIn(top + 1, bitmap.height)
+
+        var total = 0
+        var sumLum = 0.0
+        var redMarkPixels = 0
+
+        val stepX = ((right - left) / 24).coerceAtLeast(1)
+        val stepY = ((bottom - top) / 10).coerceAtLeast(1)
+
+        var y = top
+        while (y < bottom) {
+            var x = left
+            while (x < right) {
+                val c = bitmap.getPixel(x, y)
+                val r = Color.red(c)
+                val g = Color.green(c)
+                val b = Color.blue(c)
+                sumLum += (0.299 * r + 0.587 * g + 0.114 * b)
+                if (r > 150 && r - g > 70 && r - b > 70) {
+                    redMarkPixels++
+                }
+                total++
+                x += stepX
+            }
+            y += stepY
+        }
+
+        if (total == 0) return false
+        val avgLum = sumLum / total
+        val redRatio = redMarkPixels.toDouble() / total
+        // In Among Us meetings, dead cards are dimmed (darker) or have a red X mark
+        return avgLum < 125.0 || redRatio > 0.06
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -358,6 +557,36 @@ class OverlayService : Service() {
         card.addView(tabsRow)
 
         val players = currentPlayers()
+
+        // Scan dead players button (available in every tab)
+        val scanBtn = Button(this).apply {
+            text = "📷 Escanear muertos (${tabLabels[currentTabIndex]})"
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#997F1D1D"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.parseColor("#EF4444"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(34)
+            ).apply { bottomMargin = dp(4) }
+            setOnClickListener { scanDeadPlayersFromScreen() }
+        }
+        card.addView(scanBtn)
+
+        if (lastScanMessage.isNotEmpty()) {
+            val scanMsgTv = TextView(this).apply {
+                text = lastScanMessage
+                textSize = 10f
+                setTextColor(Color.parseColor("#FCA5A5"))
+                gravity = Gravity.CENTER
+                setPadding(0, 0, 0, dp(6))
+            }
+            card.addView(scanMsgTv)
+        }
 
         // Add player row
         val addRow = LinearLayout(this).apply {

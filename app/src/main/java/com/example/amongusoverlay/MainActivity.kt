@@ -1,10 +1,12 @@
 package com.example.amongusoverlay
 
+import android.app.Activity
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +16,7 @@ import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 
@@ -21,9 +24,27 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var overlayBtn: Button
     private lateinit var usageBtn: Button
+    private lateinit var ocrBtn: Button
     private lateinit var startBtn: Button
     private lateinit var stopBtn: Button
     private lateinit var statusText: TextView
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val intent = Intent(this, OverlayService::class.java).apply {
+                action = OverlayService.ACTION_SET_PROJECTION
+                putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(OverlayService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, intent)
+            ocrBtn.text = "✓ 3. Escáner OCR activado"
+            statusText.text = "Escáner listo. Abre Among Us y usa '📷 Escanear muertos'."
+        } else {
+            statusText.text = "Permiso de captura cancelado."
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,6 +84,11 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
         }
 
+        ocrBtn = makeButton("3. Activar escáner OCR (muertos)", "#0C4A6E") {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+        }
+
         startBtn = makeButton("▶ Activar detector automático", "#16A34A") {
             if (!hasOverlayPermission() || !hasUsageStatsPermission()) {
                 statusText.text = "Faltan permisos por activar."
@@ -89,6 +115,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(subtitle)
         root.addView(overlayBtn)
         root.addView(usageBtn)
+        root.addView(ocrBtn)
         root.addView(startBtn)
         root.addView(stopBtn)
         root.addView(statusText)
