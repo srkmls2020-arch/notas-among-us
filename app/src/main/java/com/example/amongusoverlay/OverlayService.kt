@@ -49,7 +49,8 @@ class OverlayService : Service() {
         private const val TARGET_PACKAGE = "com.innersloth.spacemafia"
         private const val CHANNEL_ID = "among_us_overlay_channel"
         private const val PREFS_NAME = "au_overlay_prefs"
-        private const val POLL_INTERVAL_MS = 1500L
+        private const val POLL_INTERVAL_ACTIVE_MS = 1500L
+        private const val POLL_INTERVAL_IDLE_MS = 3000L
         const val ACTION_SET_PROJECTION = "com.example.amongusoverlay.SET_PROJECTION"
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
@@ -104,7 +105,8 @@ class OverlayService : Service() {
             } else if (!shouldShow && isShowing) {
                 hideOverlay()
             }
-            handler.postDelayed(this, POLL_INTERVAL_MS)
+            val nextDelay = if (isShowing) POLL_INTERVAL_ACTIVE_MS else POLL_INTERVAL_IDLE_MS
+            handler.postDelayed(this, nextDelay)
         }
     }
 
@@ -350,11 +352,22 @@ class OverlayService : Service() {
 
     private fun showOverlay() {
         isShowing = true
+        // Resume VirtualDisplay surface only while in Among Us
+        try {
+            val reader = imageReader
+            if (virtualDisplay != null && reader != null) {
+                virtualDisplay?.surface = reader.surface
+            }
+        } catch (_: Exception) {}
         if (isExpanded) showPanel() else showBubble()
     }
 
     private fun hideOverlay() {
         isShowing = false
+        // Pause VirtualDisplay rendering while outside Among Us to save battery
+        try {
+            virtualDisplay?.surface = null
+        } catch (_: Exception) {}
         removeBubble()
         removePanel()
     }
